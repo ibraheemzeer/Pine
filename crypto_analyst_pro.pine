@@ -1,0 +1,142 @@
+//@version=5
+indicator("Crypto Analyst Pro - Buy Signal", overlay=true)
+
+// --- INPUTS FOR SENTIMENT (Manual Entry Required) ---
+altRankInput = input.int(50, "AltRank (0-100, lower is better)", minval=0, maxval=100)
+galaxyScoreInput = input.int(50, "Galaxy Score (0-100, higher is better)", minval=0, maxval=100)
+socialVolInput = input.int(50, "Social Volume Trend (0-100, higher is bullish)", minval=0, maxval=100)
+
+// --- 1. PERFORMANCE SCORE (30%) ---
+// Volatility (ATR based - lower is better for stability, but we want controlled)
+atrVal = ta.atr(14)
+avgAtr = ta.sma(atrVal, 50)
+volatilityScore = avgAtr > 0 ? math.max(0, math.min(100, 100 - (atrVal / avgAtr) * 50)) : 50
+
+// 24h Change (Using close change for the session or approximated by recent momentum)
+// Since Pine doesn't have direct "24h" on all timeframes, we use rate of change over a proxy or just current candle momentum
+// For "Latest Candle" focus, we look at the current candle's strength relative to recent range
+change24hProxy = ta.roc(close, 1) // Approximation for single candle momentum
+perfChangeScore = change24hProxy >= 0 ? math.min(100, 50 + (change24hProxy * 1000)) : math.max(0, 50 + (change24hProxy * 1000))
+
+// Volume (Current vs Average)
+volAvg = ta.sma(volume, 20)
+volScore = volAvg > 0 ? math.min(100, (volume / volAvg) * 50) : 50
+// Cap volume score logic: if volume is 2x average, that's 100. If 0, that's 0.
+volScore := math.max(0, math.min(100, volScore))
+
+performanceScore = (volatilityScore * 0.33) + (perfChangeScore * 0.33) + (volScore * 0.34)
+
+// --- 2. SENTIMENT SCORE (30%) ---
+// AltRank: Lower is better. Input 0-100. If 0 -> 100 score. If 100 -> 0 score.
+sentimentAlt = 100 - altRankInput
+// Galaxy: Higher is better. Input 0-100.
+sentimentGalaxy = galaxyScoreInput
+// Social: Higher is better.
+sentimentSocial = socialVolInput
+
+sentimentScore = (sentimentAlt * 0.33) + (sentimentGalaxy * 0.34) + (sentimentSocial * 0.33)
+
+// --- 3. TECHNICAL SCORE (40%) ---
+// Moving Averages Rating
+ema50 = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+maBullish = (close > ema50 ? 1 : 0) + (close > ema200 ? 1 : 0)
+maScore = maBullish * 50 // 0, 50, or 100
+
+// Oscillators
+rsi = ta.rsi(close, 14)
+// RSI Score: 50 is neutral. >50 bullish, <50 bearish. Optimal buy zone often 40-60 rising or >60.
+// Let's score: 30-70 range mapped to 0-100 linearly, with >70 slightly overbought but strong.
+rsiScore = rsi < 30 ? 20 : rsi > 70 ? 80 : 30 + ((rsi - 30) / 40) * 50
+
+stochK = ta.stoch(close, high, low, 14)
+stochScore = stochK > 80 ? 80 : stochK < 20 ? 20 : 50 + (stochK - 50)
+
+// Awesome Oscillator
+ao = ta.sma(high - low, 5) - ta.sma(high - low, 34)
+aoScore = ao > 0 ? 70 : 30
+if ao > ao[1] and ao > 0
+    aoScore := 90
+else if ao < ao[1] and ao < 0
+    aoScore := 10
+
+// CCI
+cci = ta.cci(close, 20)
+cciScore = cci > 100 ? 80 : cci < -100 ? 20 : 50 + (cci / 2)
+
+// Aggregate Technical
+// Weights: MA (30%), RSI (25%), Stoch (15%), AO (15%), CCI (15%)
+technicalScore = (maScore * 0.30) + (rsiScore * 0.25) + (stochScore * 0.15) + (aoScore * 0.15) + (cciScore * 0.15)
+
+// --- FINAL CALCULATION ---
+baseFinalScore = (performanceScore * 0.30) + (sentimentScore * 0.30) + (technicalScore * 0.40)
+
+// Conflict Detection & Penalties
+conflictPenalty = 0.0
+// If Price > MA but RSI < 30 (falling knife) or RSI > 80 (top) while Vol low
+if (close > ema50 and rsi < 30) or (close < ema50 and rsi > 70)
+    conflictPenalty := 15.0
+
+lowVolPenalty = 0.0
+if volume < volAvg * 0.5
+    lowVolPenalty := 10.0
+
+finalScore = math.max(0, baseFinalScore - conflictPenalty - lowVolPenalty)
+
+// --- DECISION LOGIC ---
+string decision = ""
+color decisionColor = color.gray
+
+if finalScore >= 85
+    decision := "Excellent to buy"
+    decisionColor := color.green
+else if finalScore >= 70
+    decision := "Very good to buy"
+    decisionColor := color.lime
+else if finalScore >= 55
+    decision := "Good to buy"
+    decisionColor := color.blue
+else if finalScore >= 40
+    decision := "Weak to buy"
+    decisionColor := color.orange
+else
+    decision := "Don't buy"
+    decisionColor := color.red
+
+// --- DISPLAY TABLE ---
+// Fix for "Undeclared identifier": Ensure we use the table namespace explicitly if needed, 
+// but usually table.new is correct. The error might have been due to a variable named 'table'.
+// We will use unique variable names for the table instance.
+
+var table panelTable = table.new(position.top_right, 2, 7, bgcolor=color.black, border_width=1)
+
+if barstate.islast
+    table.cell(panelTable, 0, 0, "Metric", bgcolor=color.gray, text_color=color.white)
+    table.cell(panelTable, 1, 0, "Value", bgcolor=color.gray, text_color=color.white)
+    
+    table.cell(panelTable, 0, 1, "Performance", text_color=color.white)
+    table.cell(panelTable, 1, 1, str.tostring(performanceScore, "#.##"), text_color=color.white)
+    
+    table.cell(panelTable, 0, 2, "Sentiment", text_color=color.white)
+    table.cell(panelTable, 1, 2, str.tostring(sentimentScore, "#.##"), text_color=color.white)
+    
+    table.cell(panelTable, 0, 3, "Technical", text_color=color.white)
+    table.cell(panelTable, 1, 3, str.tostring(technicalScore, "#.##"), text_color=color.white)
+    
+    table.cell(panelTable, 0, 4, "Final Score", text_color=color.white)
+    table.cell(panelTable, 1, 4, str.tostring(finalScore, "#.##"), text_color=decisionColor, text_size=size.large)
+    
+    table.cell(panelTable, 0, 5, "Decision", text_color=color.white)
+    table.cell(panelTable, 1, 5, decision, text_color=decisionColor, text_size=size.large)
+    
+    table.cell(panelTable, 0, 6, "Justification", text_color=color.white, text_halign=text.align_left)
+    string justText = "Vol:" + str.tostring(volScore, "#") + " | Tech:" + str.tostring(maScore, "#")
+    if conflictPenalty > 0
+        justText := justText + " (Conflict!)"
+    if lowVolPenalty > 0
+        justText := justText + " (Low Vol)"
+    table.cell(panelTable, 1, 6, justText, text_size=size.small)
+
+// Plot shape on chart for visual signal
+if finalScore >= 55
+    label.new(bar_index, low, "BUY\n" + decision, style=label.style_label_up, color=decisionColor, textcolor=color.white, size=size.small)
