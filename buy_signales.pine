@@ -1,0 +1,137 @@
+//@version=5
+indicator("Crypto Buy Signal Analyzer", overlay=false)
+
+// === INPUTS FOR SENTIMENT DATA (Manual Input Required) ===
+altRank = input.int(50, "AltRank (Lower is Better)", minval=1, maxval=1000)
+galaxyScore = input.float(50, "Galaxy Score (Higher is Better)", minval=0, maxval=100)
+socialVolume = input.float(50, "Social Volume Trend (0-100)", minval=0, maxval=100)
+
+// === 1. PERFORMANCE SCORE (30%) ===
+// Volatility Score (lower volatility = higher score)
+atr = ta.atr(14)
+volatilityRatio = atr / close * 100
+volatilityScore = math.max(0, math.min(100, 100 - volatilityRatio * 10))
+
+// 24h Change Score
+priceChange = ((close - close[1]) / close[1]) * 100
+changeScore = math.max(0, math.min(100, 50 + priceChange * 5))
+
+// Volume Score (relative to average)
+avgVolume = ta.sma(volume, 20)
+volumeRatio = volume / avgVolume * 100
+volumeScore = math.max(0, math.min(100, volumeRatio))
+
+performanceScore = (volatilityScore + changeScore + volumeScore) / 3
+
+// === 2. SENTIMENT SCORE (30%) ===
+// AltRank Score (inverse: lower rank = higher score)
+altRankScore = math.max(0, math.min(100, 100 - (altRank / 10)))
+
+// Galaxy Score (direct)
+galaxyScoreValue = galaxyScore
+
+// Social Volume Score
+socialScore = socialVolume
+
+sentimentScore = (altRankScore + galaxyScoreValue + socialScore) / 3
+
+// === 3. TECHNICAL SCORE (40%) ===
+// Moving Average Rating
+ema9 = ta.ema(close, 9)
+ema21 = ta.ema(close, 21)
+ema50 = ta.ema(close, 50)
+ema200 = ta.ema(close, 200)
+
+maBullish = 0
+if close > ema9
+    maBullish += 1
+if close > ema21
+    maBullish += 1
+if close > ema50
+    maBullish += 1
+if close > ema200
+    maBullish += 1
+if ema9 > ema21
+    maBullish += 1
+if ema21 > ema50
+    maBullish += 1
+
+maScore = maBullish / 7 * 100
+
+// Oscillator Rating (RSI + Stochastic)
+rsi = ta.rsi(close, 14)
+rsiScore = rsi < 30 ? 100 : rsi > 70 ? 0 : 100 - math.abs(rsi - 50) * 2
+
+stochK = ta.stoch(close, high, low, 14)
+stochD = ta.sma(stochK, 3)
+stochScore = stochK < 20 ? 100 : stochK > 80 ? 0 : 100 - math.abs(stochK - 50) * 2
+
+oscillatorScore = (rsiScore + stochScore) / 2
+
+// Awesome Oscillator
+ao = ta.sma(hl2, 5) - ta.sma(hl2, 34)
+aoScore = ao > 0 ? math.min(100, 50 + ao / close * 1000) : math.max(0, 50 + ao / close * 1000)
+
+// Commodity Channel Index
+cci = ta.cci(close, 20)
+cciScore = cci < -100 ? 100 : cci > 100 ? 0 : 100 - math.abs(cci) / 2
+
+technicalScore = (maScore + oscillatorScore + aoScore + cciScore) / 4
+
+// === FINAL SCORE CALCULATION ===
+finalScore = (performanceScore * 0.3) + (sentimentScore * 0.3) + (technicalScore * 0.4)
+
+// === SIGNAL CONFLICT DETECTION ===
+conflictDetected = false
+if (changeScore > 70 and volumeScore < 30) or (maScore > 70 and oscillatorScore < 30)
+    conflictDetected := true
+
+// Downgrade if conflicts exist
+adjustedScore = conflictDetected ? finalScore * 0.85 : finalScore
+
+// Low volume penalty
+if volumeRatio < 50
+    adjustedScore := adjustedScore * 0.9
+
+// === DECISION CLASSIFICATION ===
+var string decision = ""
+if adjustedScore >= 85
+    decision := "Excellent to buy"
+else if adjustedScore >= 70
+    decision := "Very good to buy"
+else if adjustedScore >= 55
+    decision := "Good to buy"
+else if adjustedScore >= 40
+    decision := "Weak to buy"
+else
+    decision := "Don't buy"
+
+// === OUTPUT DISPLAY ===
+tablePosition = table.position_bottom_right
+signalTable = table.new(tablePosition, 2, 6, bgcolor=color.black, border_width=1)
+
+table.cell(signalTable, 0, 0, "Metric", bgcolor=color.gray, text_color=color.white)
+table.cell(signalTable, 1, 0, "Score", bgcolor=color.gray, text_color=color.white)
+
+table.cell(signalTable, 0, 1, "Performance", text_color=color.white)
+table.cell(signalTable, 1, 1, str.tostring(performanceScore, "#.##"), text_color=color.white)
+
+table.cell(signalTable, 0, 2, "Sentiment", text_color=color.white)
+table.cell(signalTable, 1, 2, str.tostring(sentimentScore, "#.##"), text_color=color.white)
+
+table.cell(signalTable, 0, 3, "Technical", text_color=color.white)
+table.cell(signalTable, 1, 3, str.tostring(technicalScore, "#.##"), text_color=color.white)
+
+table.cell(signalTable, 0, 4, "Final Score", text_color=color.white)
+table.cell(signalTable, 1, 4, str.tostring(adjustedScore, "#.##"), text_color=color.white)
+
+decisionColor = adjustedScore >= 70 ? color.green : adjustedScore >= 55 ? color.blue : adjustedScore >= 40 ? color.orange : color.red
+table.cell(signalTable, 0, 5, "Decision:", text_color=color.white)
+table.cell(signalTable, 1, 5, decision, bgcolor=decisionColor, text_color=color.white)
+
+// Plot final score for visualization
+plot(adjustedScore, "Final Score", color=decisionColor, linewidth=2)
+hline(85, "Excellent", color=color.green, linestyle=hline.style_dotted)
+hline(70, "Very Good", color=color.blue, linestyle=hline.style_dotted)
+hline(55, "Good", color=color.orange, linestyle=hline.style_dotted)
+hline(40, "Weak", color=color.red, linestyle=hline.style_dotted)
